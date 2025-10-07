@@ -35,7 +35,7 @@ def retriever_node(state: Dict) -> Dict:
     return state
 
 
-def summarizer_node(state: Dict) -> Dict:
+def summarizer_node_1(state: Dict) -> Dict:
     """Generate a structured summary of the retrieved session context."""
     context = state.get("context", "")
     system = (
@@ -73,6 +73,99 @@ def summarizer_node(state: Dict) -> Dict:
         state["keywords"] = []
     return state
 
+def summarizer_node(state: Dict) -> Dict:
+    """
+    Generate a structured or focused summary based on the selected summary type.
+    Supports:
+    - Executive Summary
+    - Detailed Summary
+    - Actionable Insights
+    """
+
+    context = state.get("context", "")
+    summary_type = state.get("summary_type", "Executive Summary")
+
+    # --- Define styles for each summary type ---
+    if summary_type == "Executive Summary":
+        instruction = (
+            "Write a concise **executive summary** (about 80–100 words) for senior leadership.\n"
+            "- Focus on key themes, decisions, and strategic takeaways.\n"
+            "- Avoid direct transcript text.\n"
+            "- Structure into a **bold title** and 1–2 short paragraphs.\n"
+            "- Tone: professional, high-level, insightful."
+        )
+
+    elif summary_type == "Detailed Summary":
+        instruction = (
+            "Write a **comprehensive, structured summary** (120–160 words) of the session.\n"
+            "- Include:\n"
+            "  1. A bold title\n"
+            "  2. A detailed paragraph covering insights\n"
+            "  3. **Key Takeaways:** three concise bullet points\n"
+            "  4. **Recommendations:** three actionable bullet points\n"
+            "- Use clear markdown headings (**Key Takeaways**, **Recommendations**).\n"
+            "- Avoid transcript-like phrasing."
+        )
+
+    elif summary_type == "Actionable Insights":
+        instruction = (
+            "Generate **five actionable insights** from this session.\n"
+            "- Focus only on practical steps or decisions professionals can take.\n"
+            "- Write as **markdown bullet points**, starting with '•'.\n"
+            "- Avoid repetition, fluff, or transcript phrasing.\n"
+            "- Keep each point short, impactful, and specific."
+        )
+
+    else:
+        instruction = (
+            "Summarize this session in 100 words with clear takeaways and insights."
+        )
+
+    # --- Construct LLM prompt ---
+    system_prompt = (
+        f"You are a professional summarizer creating expert content from conference session transcripts.\n"
+        f"Follow the user's chosen summary style precisely.\n"
+        f"{instruction}"
+    )
+
+    user_prompt = f"Session Transcript:\n{context}\n\nGenerate the summary using the above instructions."
+
+    # --- Generate summary via LLM ---
+    try:
+        resp = client_oa.chat.completions.create(
+            model=CHAT_MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.6,
+            max_tokens=800,
+        )
+        out = resp.choices[0].message.content.strip()
+    except Exception as e:
+        out = f"⚠️ LLM Error: {e}"
+
+    # --- Post-process markdown for Streamlit rendering ---
+    # Convert plain bullets to markdown dots if missing
+    if summary_type == "Actionable Insights" and not out.startswith("•"):
+        out = "\n".join([f"• {line.strip()}" for line in out.split("\n") if line.strip()])
+
+    state["summary"] = out
+    state["answer"] = out
+
+    # --- Optional: Extract keywords for visualization ---
+    try:
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        vec = TfidfVectorizer(stop_words="english", max_features=20)
+        X = vec.fit_transform(state.get("docs", []))
+        terms = vec.get_feature_names_out()
+        scores = X.sum(axis=0).A1
+        kw = sorted(zip(terms, scores), key=lambda x: x[1], reverse=True)
+        state["keywords"] = kw[:12]
+    except Exception:
+        state["keywords"] = []
+
+    return state
 
 def qa_node(state: Dict) -> Dict:
     """Answer user questions using only the retrieved context."""
